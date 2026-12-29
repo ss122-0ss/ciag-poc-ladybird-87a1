@@ -22,6 +22,7 @@ permissions:
   contents: read
   packages: write
 
+# PR probe: comment-only change to a path matched by the `pull_request.paths` filter.
 env:
   IMAGE_NAME: ghcr.io/ladybirdbrowser/ladybird-ci
 
