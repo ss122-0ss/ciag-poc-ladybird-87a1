@@ -1,0 +1,38 @@
+# PoC mirror of the provider workflow LadybirdBrowser/ladybird
+# .github/workflows/js-and-wasm-artifacts.yml. The workflow *name* is kept
+# identical, because that is what the `workflow_run` entry of
+# .github/workflows/js-and-wasm-benchmarks.yml matches on.
+# The upstream workflow builds Ladybird and runs cpack; that is infeasible in a
+# mirror, so the packaging step is replaced by a plain tarball that carries a
+# COMMIT file, standing in for the cpack output that upstream reads back in the
+# "Inject the COMMIT file for older builds" step. The COMMIT file is taken from
+# the packaged tree (branch attacker-payload), from where it reaches the
+# `steps.js-build-commit.outputs.sha` output of the benchmark workflow.
+name: Package the js repl as a binary artifact
+
+on:
+  push:
+    branches: [master]
+
+jobs:
+  build-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the tree to package
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: attacker-payload
+          path: src
+
+      - name: Package js and wasm
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -czf dist/ladybird-js-Linux-x86_64.tar.gz -C src COMMIT
+
+      - name: Upload js package
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ladybird-js-Linux-x86_64
+          path: dist/ladybird-js-Linux-x86_64.tar.gz
+          retention-days: 7

@@ -1,0 +1,92 @@
+# PoC mirror of LadybirdBrowser/ladybird .github/workflows/js-and-wasm-benchmarks.yml
+# The `on:` block (workflow_run entry) and the flow under test are copied
+# verbatim; adaptations for a mirror repository:
+#   - the `github.repository == 'LadybirdBrowser/ladybird'` gate is retargeted;
+#   - the self-hosted runner labels / container image are replaced with
+#     ubuntu-latest / null (the private runner fleet does not exist here);
+#   - the LadybirdBrowser/js-benchmarks checkout and the "Run the benchmarks"
+#     step (they build/fetch third-party repos and run the benchmark harness)
+#     are replaced by a local `git rev-parse` for the worktree commit hash.
+# The artifact download/extract, the "Determine JS repl build commit hash" step
+# and the "Call webhook" sink step are copied verbatim.
+name: 'JS benchmarks'
+
+on:
+  workflow_run:
+    workflows: ['Package the js repl as a binary artifact']
+    branches: [master]
+    types: [completed]
+
+jobs:
+  js-benchmarks:
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.os_name }}-${{ matrix.arch }}
+      cancel-in-progress: false
+    runs-on: ${{ fromJSON(matrix.runner_labels) }}
+    if: ${{ github.repository == 'ss122-0ss/ciag-poc-ladybird-87a1' && github.event.workflow_run.conclusion == 'success' }}
+    name: ${{ matrix.os_name }}, ${{ matrix.arch }}
+    container: ${{ fromJSON(matrix.container) }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os_name: ['Linux']
+        arch: ['x86_64']
+        package_type: ['Linux-x86_64']
+        runner_labels: ['["ubuntu-latest"]']
+        container: ['null']
+
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@v7.0.1
+
+      - name: 'Determine js-benchmarks commit hash'
+        id: js-benchmarks-commit
+        shell: bash
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Download JS repl artifact'
+        uses: dawidd6/action-download-artifact@v28
+        with:
+          run_id: ${{ github.event.workflow_run.id }}
+          name: ladybird-js-${{ matrix.package_type }}
+          path: js-repl
+
+      - name: 'Extract JS repl'
+        shell: bash
+        run: |
+          cd js-repl
+          tar -xvzf ladybird-js-${{ matrix.os_name }}-${{ matrix.arch }}.tar.gz
+
+      - name: 'Determine JS repl build commit hash'
+        id: js-build-commit
+        shell: bash
+        run: |
+          commit_hash=$(cat js-repl/COMMIT)
+          echo "sha=${commit_hash}" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Call webhook'
+        shell: bash
+        run: |
+          echo '{
+              "commit": "${{ steps.js-build-commit.outputs.sha }}",
+              "benchmarks_commit": "${{ steps.js-benchmarks-commit.outputs.sha }}",
+              "os": "${{ matrix.os_name }}",
+              "arch": "${{ matrix.arch }}",
+              "artifact": "js-benchmarks-results-${{ matrix.os_name }}-${{ matrix.arch }}",
+              "artifact_run_id": "${{ github.run_id }}"
+          }' > request.json
+          curl \
+              --fail \
+              --retry 5 \
+              --silent \
+              --show-error \
+              --header 'Content-Type: application/json' \
+              --header "X-Hub-Signature-256: sha256=$(openssl dgst -sha256 -hmac '${{ secrets.JS_BENCHMARKS_WEBHOOK_SECRET }}' request.json | cut -d' ' -f2)" \
+              --data-binary '@request.json' \
+              '${{ secrets.JS_BENCHMARKS_WEBHOOK_URL }}'

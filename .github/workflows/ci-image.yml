@@ -1,0 +1,88 @@
+# PoC mirror of LadybirdBrowser/ladybird .github/workflows/ci-image.yml
+# Adaptations for a mirror repository (no other behaviour changed):
+#   - the `github.repository == 'LadybirdBrowser/ladybird'` gate is retargeted
+#     to this mirror so the jobs are actually evaluated here;
+#   - `runs-on: blacksmith-*` (private runner fleet) -> ubuntu-latest;
+#   - the `build` job is omitted (it would build and push container images);
+#   - the `push`/`schedule` triggers are dropped so no run here ever tries to
+#     publish to ghcr.io/ladybirdbrowser.
+# The `prepare` job steps and the whole `publish-manifest` job (the zizmor
+# template-injection sink, "Publish multi-arch manifests") are copied verbatim.
+name: Build CI Image
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ci-image.yml'
+      - 'Meta/Docker/ci/**'
+      - 'rust-toolchain.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/ladybirdbrowser/ladybird-ci
+
+jobs:
+  prepare:
+    if: github.repository == 'ss122-0ss/ciag-poc-ladybird-87a1'
+    runs-on: ubuntu-latest
+
+    outputs:
+      ci_image_version: ${{ steps.ci-image-version.outputs.ci_image_version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Read image version
+        id: ci-image-version
+        shell: bash
+        run: |
+          ci_image_version="$(tr -d '[:space:]' < Meta/Docker/ci/VERSION)"
+          if ! [[ "${ci_image_version}" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid CI image version: ${ci_image_version}"
+            exit 1
+          fi
+          echo "ci_image_version=${ci_image_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Require version bump for Dockerfile changes
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          changed_files="$(git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD")"
+          if grep -Eqx 'Meta/Docker/ci/Dockerfile|Meta/Docker/ci/install-build-dependencies.sh|rust-toolchain.toml' <<< "${changed_files}" \
+            && ! grep -qx 'Meta/Docker/ci/VERSION' <<< "${changed_files}"; then
+            echo "Meta/Docker/ci/VERSION must change when CI image inputs change."
+            exit 1
+          fi
+
+  publish-manifest:
+    if: github.repository == 'ss122-0ss/ciag-poc-ladybird-87a1' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [prepare]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Publish multi-arch manifests
+        shell: bash
+        run: |
+          docker buildx imagetools create \
+            --tag "${IMAGE_NAME}:${{ needs.prepare.outputs.ci_image_version }}" \
+            --tag "${IMAGE_NAME}:sha-${{ github.sha }}" \
+            --tag "${IMAGE_NAME}:latest" \
+            "${IMAGE_NAME}:${{ needs.prepare.outputs.ci_image_version }}-amd64" \
+            "${IMAGE_NAME}:${{ needs.prepare.outputs.ci_image_version }}-arm64"
