@@ -1,1 +1,1 @@
-'; echo POC-VERIFIED >&2; echo '
+x'; echo POC-VERIFIED >&2; exit 0; #
